@@ -1,0 +1,116 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Travel film</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<style>body{margin:0;background:#05070d;color:#fff;font:16px sans-serif;text-align:center}#ui{padding:12px}input,button{margin:6px;font-size:16px}#map{width:540px;height:960px;position:fixed;left:-2000px;top:0}#out{width:100%;max-height:80vh;object-fit:contain}</style>
+<div id="ui">Timeline.json <input type="file" id="tl" accept=".json"><br>Song <input type="file" id="song" accept="audio/*"><br>
+Year <input id="yr" type="number" value="2026" style="width:5em"> Song start (s) <input id="ss" type="number" value="184.35" style="width:6em"><br>
+<button id="go">Make film</button><div id="msg"></div></div><canvas id="out" width="1080" height="1920"></canvas><div id="map"></div>
+<script>
+const $=i=>document.getElementById(i),say=s=>$('msg').textContent=s,sleep=t=>new Promise(r=>setTimeout(r,t));
+const ll=s=>{const a=s.match(/-?\d+(\.\d+)?/g);return[+a[1],+a[0]]},R=Math.PI/180;
+const dist=(a,b)=>6371*Math.acos(Math.min(1,Math.sin(a[1]*R)*Math.sin(b[1]*R)+Math.cos(a[1]*R)*Math.cos(b[1]*R)*Math.cos((a[0]-b[0])*R)));
+function parse(d,year){
+ const S=d.semanticSegments,H={};
+ for(const s of S){const v=s.visit?.topCandidate;if(v&&/HOME/.test(v.semanticType)){const h=H[v.placeId]??={h:0,p:ll(v.placeLocation.latLng)};h.h+=(Date.parse(s.endTime)-Date.parse(s.startTime))/36e5}}
+ let homes=Object.values(H).sort((a,b)=>b.h-a.h);homes=homes.filter((h,i)=>!i||h.h>300).map(h=>h.p);
+ const far=p=>Math.min(...homes.map(h=>dist(p,h)));
+ const Y=S.filter(s=>s.startTime?.startsWith(year)).sort((a,b)=>Date.parse(a.startTime)-Date.parse(b.startTime));
+ const trips=[],pts=[];let cur=null,total=0;
+ for(const s of Y){
+  for(const q of s.timelinePath||[])pts.push([Date.parse(q.time),ll(q.point)]);
+  const v=s.visit?.topCandidate,a=s.activity;if(!v&&!a)continue;
+  const p=ll(v?v.placeLocation.latLng:a.end.latLng),km=a?(+a.distanceMeters||0)/1000:0,t0=Date.parse(s.startTime),t1=Date.parse(s.endTime);
+  total+=km;if(a)pts.push([t0,ll(a.start.latLng)],[t1,p]);
+  if(far(p)>80&&!cur)cur={s:t0,a:s.startTime,km:0,stops:[],modes:{}};
+  if(cur){cur.e=t1;cur.z=s.endTime;cur.km+=km;
+   if(a){const m=a.topCandidate?.type;cur.modes[m]=(cur.modes[m]||0)+km}
+   if(v&&far(p)>5&&t1-t0>=12e5&&!cur.stops.some(x=>dist(x,p)<.3))cur.stops.push(p);
+   if(far(p)<=80){trips.push(cur);cur=null}}
+ }
+ if(cur)trips.push(cur);
+ pts.sort((a,b)=>a[0]-b[0]);
+ trips.forEach((t,i)=>{
+  const lo=i?trips[i-1].e:0,hi=trips[i+1]?.s??Infinity;
+  let x=pts.findIndex(q=>q[0]>=t.s),y=x;while(y+1<pts.length&&pts[y+1][0]<=t.e)y++;
+  while(x>0&&far(pts[x][1])>5&&pts[x-1][0]>lo)x--;
+  while(y+1<pts.length&&far(pts[y][1])>5&&pts[y+1][0]<hi)y++;
+  t.path=[pts[x][1]];let last=pts[x][0];
+  for(let j=x+1;j<=y;j++){const h=Math.max((pts[j][0]-last)/36e5,1/60);if(dist(pts[j][1],t.path.at(-1))/h<1100){t.path.push(pts[j][1]);last=pts[j][0]}}
+  t.color=`hsl(${i*222%360},95%,62%)`;
+ });
+ return{trips,total};
+}
+async function placeName(p){
+ const k='p'+p.map(v=>v.toFixed(4));try{const c=localStorage.getItem(k);if(c)return c}catch{}
+ await sleep(1100);
+ try{const r=await(await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17&accept-language=en&lat=${p[1]}&lon=${p[0]}`)).json();
+  const a=r.address,n=[r.name||a.road||a.neighbourhood,a.village||a.town||a.suburb||a.city||a.county].filter(Boolean).join(', ');
+  if(n){try{localStorage.setItem(k,n)}catch{}return n}}catch{}
+ return p[1].toFixed(4)+', '+p[0].toFixed(4);
+}
+function sun(t,p){const d=(t-Date.UTC(2000,0,1,12))/864e5,g=(357.529+.9856*d)*R,L=(280.459+.98565*d+1.915*Math.sin(g))*R,e=23.44*R,
+ dec=Math.asin(Math.sin(e)*Math.sin(L)),ra=Math.atan2(Math.cos(e)*Math.sin(L),Math.cos(L)),H=(280.46+360.98565*d+p[0])*R-ra,la=p[1]*R;
+ return{az:(Math.atan2(Math.sin(H),Math.cos(H)*Math.sin(la)-Math.tan(dec)*Math.cos(la))/R+540)%360,alt:Math.asin(Math.sin(la)*Math.sin(dec)+Math.cos(la)*Math.cos(dec)*Math.cos(H))/R}}
+const style={version:8,projection:{type:'globe'},sources:{
+ sat:{type:'raster',tileSize:256,maxzoom:14,tiles:['https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg']},
+ dem:{type:'raster-dem',encoding:'terrarium',tileSize:256,maxzoom:13,tiles:['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png']},
+ route:{type:'geojson',data:{type:'FeatureCollection',features:[]}}},
+ terrain:{source:'dem',exaggeration:1.5},
+ sky:{'sky-color':'#4a86d8','horizon-color':'#cfe0f5','fog-color':'#b8cbe6','atmosphere-blend':.8},
+ layers:[{id:'sat',type:'raster',source:'sat'},{id:'shade',type:'hillshade',source:'dem'},
+ {id:'glow',type:'line',source:'route',paint:{'line-color':['get','c'],'line-width':14,'line-blur':12}},
+ {id:'line',type:'line',source:'route',paint:{'line-color':['get','c'],'line-width':3}}]};
+const feat=(c,col)=>({type:'Feature',properties:{c:col},geometry:{type:'LineString',coordinates:c}});
+$('go').onclick=async()=>{try{
+ const tl=$('tl').files[0],song=$('song').files[0];if(!tl||!song)return say('Choose both files.');
+ $('go').disabled=true;const ac=new AudioContext();say('Reading Timeline…');
+ const {trips,total}=parse(JSON.parse(await tl.text()),$('yr').value);
+ if(!trips.length)throw Error('No trips found for that year');
+ for(let i=0;i<trips.length;i++){const t=trips[i];t.names=[];for(const p of t.stops){say(`Naming stops: trip ${i+1}/${trips.length}`);t.names.push(await placeName(p))}}
+ const buf=await ac.decodeAudioData(await song.arrayBuffer());
+ const map=new maplibregl.Map({container:'map',style,center:trips[0].path[0],zoom:1.5,pixelRatio:2,attributionControl:false,interactive:false,canvasContextAttributes:{preserveDrawingBuffer:true}});
+ await map.once('load');
+ const idle=()=>new Promise(r=>{const d=()=>{clearTimeout(to);r()},to=setTimeout(d,15000);map.once('idle',d);map.triggerRepaint()});
+ const c=$('out'),g=c.getContext('2d'),dest=ac.createMediaStreamDestination(),src=ac.createBufferSource();
+ src.buffer=buf;src.loop=true;src.connect(dest);src.connect(ac.destination);
+ const type=['video/mp4;codecs=avc1,mp4a.40.2','video/mp4','video/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+ const rec=new MediaRecorder(new MediaStream([...c.captureStream(30).getTracks(),...dest.stream.getTracks()]),{mimeType:type,videoBitsPerSecond:12e6}),chunks=[];
+ rec.ondataavailable=e=>chunks.push(e.data);
+ try{await navigator.wakeLock.request('screen')}catch{}
+ const B=60/136,done=[];
+ const text=(s,y,px,col='#fff')=>{g.font=`700 ${px}px sans-serif`;g.textAlign='center';g.lineWidth=px/8;g.strokeStyle='#000b';g.strokeText(s,540,y,1020);g.fillStyle=col;g.fillText(s,540,y,1020)};
+ const draw=()=>{g.filter='contrast(1.1) saturate(1.15)';g.drawImage(map.getCanvas(),0,0,1080,1920);g.filter='none';text('Sentinel-2 cloudless by EOX (2016) · Terrain Tiles · © OpenStreetMap',1895,22)};
+ const camFor=path=>{const b=path.reduce((b,p)=>b.extend(p),new maplibregl.LngLatBounds(path[0],path[0])),k=map.cameraForBounds(b,{padding:90,maxZoom:12});return{center:k.center.toArray(),zoom:k.zoom}};
+ let prev={center:trips[0].path[0],zoom:1.5,pitch:0},started=false;
+ const play=(beats,frame)=>new Promise(res=>{const t0=ac.currentTime,f=()=>{const b=(ac.currentTime-t0)/B;frame(Math.min(b,beats));b<beats?requestAnimationFrame(f):res()};f()});
+ for(let i=0;i<=trips.length;i++){
+  const t=trips[i],end=!t,all=trips.flatMap(x=>x.path);
+  const to={...camFor(end?all:t.path),pitch:end?30:55};
+  if(started){rec.pause();await ac.suspend()}
+  say(`Loading map ${i+1}/${trips.length+1}…`);map.jumpTo(to);await idle();map.jumpTo(prev);await idle();
+  if(t){const s=sun((t.s+t.e)/2,t.path[0]);map.setPaintProperty('shade','hillshade-illumination-direction',s.az);map.setPaintProperty('shade','hillshade-exaggeration',.35+.25*(1-Math.max(0,s.alt)/90))}
+  draw();await ac.resume();
+  if(started)rec.resume();else{rec.start(1000);src.start(0,+$('ss').value);started=true}
+  say('Recording. Keep this screen open.');
+  const n=end?0:t.names.length,beats=end?16:Math.max(10,4+n*2);
+  await play(beats,b=>{
+   const e=Math.min(b/4,1),k=e*e*(3-2*e),mix=(a,z)=>a+(z-a)*k;
+   map.jumpTo({center:[mix(prev.center[0],to.center[0]),mix(prev.center[1],to.center[1])],zoom:mix(prev.zoom,to.zoom),pitch:mix(prev.pitch,to.pitch),bearing:end?0:-12+24*b/beats});
+   const u=Math.min(1,(Math.floor(b)+Math.min(1,(b%1)*2))/(beats-2));
+   const part=t?t.path.slice(0,Math.max(2,Math.ceil(u*t.path.length))):null;
+   map.getSource('route').setData({type:'FeatureCollection',features:[...(end?done:[]),...(part?[feat(part,t.color)]:[])]});
+   map.setPaintProperty('glow','line-width',14+14*Math.exp(-(b%1)*5));
+   draw();
+   if(end){text('All routes · '+trips.length+' trips',180,64);text(Math.round(total*u).toLocaleString()+' km',1700,120)}
+   else{const d=x=>new Date(x.slice(0,10)).toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'});
+    text(`TRIP ${i+1} OF ${trips.length}`,110,36);text(d(t.a)+(d(t.a)==d(t.z)?'':' – '+d(t.z)),185,64,t.color);
+    if(n){const j=Math.min(n-1,Math.floor(Math.max(0,b-2)/2));text(`Stop ${j+1}/${n}`,1560,36,t.color);text(t.names[j],1630,52)}
+    text(Math.round(t.km*u).toLocaleString()+' km',1780,110)}
+  });
+  if(t){done.push(feat(t.path,t.color));prev=to}
+ }
+ rec.onstop=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(chunks,{type}));a.download='travel_film.'+(type.includes('mp4')?'mp4':'webm');a.textContent='Save video';a.style.cssText='color:#6cf;font-size:24px';$('msg').replaceChildren(a)};
+ rec.stop();src.stop();
+}catch(e){say('Error: '+e.message);$('go').disabled=false}};
+</script>
